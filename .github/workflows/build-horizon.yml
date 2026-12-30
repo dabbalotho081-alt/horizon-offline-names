@@ -21,8 +21,9 @@ env:
   IPHONEOS_DEPLOYMENT_TARGET: "16.0"
 jobs:
   build:
-    runs-on: macos-26
-    timeout-minutes: 120
+    # Intel Macs: the Apple-chip ones are often full. The app is still built for iPhone (arm64).
+    runs-on: macos-26-intel
+    timeout-minutes: 240
     defaults:
       run:
         shell: bash
