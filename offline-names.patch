@@ -1,0 +1,177 @@
+diff --git a/packaging/ios/Launcher/Model/AccountStore.swift b/packaging/ios/Launcher/Model/AccountStore.swift
+index a7f3c69..500f9a0 100644
+--- a/packaging/ios/Launcher/Model/AccountStore.swift
++++ b/packaging/ios/Launcher/Model/AccountStore.swift
+@@ -40,2 +40,14 @@ final class AccountStore: ObservableObject {
+ 
++    /// The offline names the player keeps, and the one picked (nil: play as the Microsoft account).
++    @Published private(set) var offlineNames: [String] = [] {
++        didSet { UserDefaults.standard.set(offlineNames, forKey: "offlineNames") }
++    }
++    @Published private var pickedOfflineName: String? {
++        didSet { UserDefaults.standard.set(pickedOfflineName, forKey: "offlineName") }
++    }
++
++    /// The offline name to play with. Only while an account that owns the game is signed in:
++    /// sign-in refuses accounts that don't.
++    var offlineName: String? { accounts.isEmpty ? nil : pickedOfflineName }
++
+     init() {
+@@ -43,2 +55,43 @@ final class AccountStore: ObservableObject {
+         selectedID = UserDefaults.standard.string(forKey: "selectedAccount")
++        offlineNames = UserDefaults.standard.stringArray(forKey: "offlineNames") ?? []
++        pickedOfflineName = UserDefaults.standard.string(forKey: "offlineName")
++    }
++
++    // MARK: Who plays
++
++    /// Play as this Microsoft account, under its own name.
++    func select(_ account: Account) {
++        selectedID = account.id
++        pickedOfflineName = nil
++    }
++
++    /// Play offline under one of the kept names.
++    func selectOffline(_ name: String) {
++        guard !accounts.isEmpty, offlineNames.contains(name) else { return }
++        pickedOfflineName = name
++    }
++
++    /// 3 to 16 letters, digits or `_`: what every server accepts.
++    nonisolated static func isValidOfflineName(_ name: String) -> Bool {
++        (3...16).contains(name.utf8.count) && name.utf8.allSatisfy { byte in
++            switch byte {
++            case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
++                 UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "_"): return true
++            default: return false
++            }
++        }
++    }
++
++    /// Keep a name and pick it. False when it isn't valid or no account is signed in.
++    @discardableResult
++    func addOffline(_ name: String) -> Bool {
++        guard !accounts.isEmpty, Self.isValidOfflineName(name) else { return false }
++        if !offlineNames.contains(name) { offlineNames.append(name) }
++        pickedOfflineName = name
++        return true
++    }
++
++    func removeOffline(_ name: String) {
++        offlineNames.removeAll { $0 == name }
++        if pickedOfflineName == name { pickedOfflineName = nil }
+     }
+@@ -69,3 +122,3 @@ final class AccountStore: ObservableObject {
+                 accounts.append(account)
+-                selectedID = account.id
++                select(account)
+                 saveAccounts()
+diff --git a/packaging/ios/Launcher/Root.swift b/packaging/ios/Launcher/Root.swift
+index 3da47b6..45c3ee9 100644
+--- a/packaging/ios/Launcher/Root.swift
++++ b/packaging/ios/Launcher/Root.swift
+@@ -30,3 +30,7 @@ struct LauncherRoot: View {
+         RealLauncherService.shared.prepareSession = {
+-            guard let account = accounts.selected else {
++            // The game reads an offline name from its file; its online session has to be off.
++            if let name = accounts.offlineName, !PlayerName().save(name) {
++                throw LauncherError(message: "The offline name couldn't be saved. Try Play again.")
++            }
++            guard accounts.offlineName == nil, let account = accounts.selected else {
+                 let answer = await Bridge.send("launcher-session off")
+diff --git a/packaging/ios/Launcher/Screens/AccountsView.swift b/packaging/ios/Launcher/Screens/AccountsView.swift
+index 22abf29..5e69576 100644
+--- a/packaging/ios/Launcher/Screens/AccountsView.swift
++++ b/packaging/ios/Launcher/Screens/AccountsView.swift
+@@ -45,2 +45,3 @@ struct AccountsView: View {
+     @State private var pendingSignOut: Account?
++    @State private var newName = ""
+ 
+@@ -51,3 +52,3 @@ struct AccountsView: View {
+                     ForEach(accounts.accounts) { account in
+-                        Button { accounts.selectedID = account.id } label: {
++                        Button { accounts.select(account) } label: {
+                             HStack(spacing: 12) {
+@@ -56,3 +57,3 @@ struct AccountsView: View {
+                                 Spacer()
+-                                if accounts.selected?.id == account.id {
++                                if accounts.offlineName == nil, accounts.selected?.id == account.id {
+                                     Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(.tint)
+@@ -68,2 +69,4 @@ struct AccountsView: View {
+                 }
++
++                offlineSection
+             }
+@@ -93,2 +96,40 @@ struct AccountsView: View {
+     }
++
++    /// Other names to play under, offline. Shown only while an account that owns the game is signed in.
++    private var offlineSection: some View {
++        Section {
++            ForEach(accounts.offlineNames, id: \.self) { name in
++                Button { accounts.selectOffline(name) } label: {
++                    HStack(spacing: 12) {
++                        Image(systemName: "wifi.slash").foregroundStyle(.secondary).frame(width: 36)
++                        Text(name).foregroundStyle(.primary)
++                        Spacer()
++                        if accounts.offlineName == name {
++                            Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(.tint)
++                        }
++                    }
++                }
++                .swipeActions {
++                    Button("Delete", role: .destructive) { accounts.removeOffline(name) }
++                }
++            }
++            HStack {
++                TextField("New name", text: $newName)
++                    .textInputAutocapitalization(.never)
++                    .autocorrectionDisabled()
++                    .submitLabel(.done)
++                    .onSubmit(addName)
++                Button("Add", action: addName)
++                    .disabled(!AccountStore.isValidOfflineName(newName))
++            }
++        } header: {
++            Text("Offline Names")
++        } footer: {
++            Text("3 to 16 letters, numbers or _. For single player, LAN and offline-mode servers. Pick your Microsoft account again for online servers. Each name has its own inventory on servers.")
++        }
++    }
++
++    private func addName() {
++        if accounts.addOffline(newName) { newName = "" }
++    }
+ }
+diff --git a/packaging/ios/Launcher/Screens/PlayView.swift b/packaging/ios/Launcher/Screens/PlayView.swift
+index 1707c5f..4d7feb2 100644
+--- a/packaging/ios/Launcher/Screens/PlayView.swift
++++ b/packaging/ios/Launcher/Screens/PlayView.swift
+@@ -41,3 +41,6 @@ struct PlayView: View {
+             HStack(spacing: 8) {
+-                if let account = accounts.selected {
++                if let name = accounts.offlineName {
++                    Image(systemName: "wifi.slash")
++                    Text(name).font(.subheadline.weight(.semibold)).lineLimit(1)
++                } else if let account = accounts.selected {
+                     PlayerHead(url: account.skinURL, size: 22)
+@@ -51,3 +54,3 @@ struct PlayView: View {
+         }
+-        .accessibilityLabel(accounts.selected.map { "Account \($0.name)" } ?? "Sign in")
++        .accessibilityLabel((accounts.offlineName ?? accounts.selected?.name).map { "Account \($0)" } ?? "Sign in")
+     }
+diff --git a/packaging/ios/Launcher/Screens/SettingsView.swift b/packaging/ios/Launcher/Screens/SettingsView.swift
+index c68083d..20b02dc 100644
+--- a/packaging/ios/Launcher/Screens/SettingsView.swift
++++ b/packaging/ios/Launcher/Screens/SettingsView.swift
+@@ -13,6 +13,7 @@ struct SettingsView: View {
+                         HStack(spacing: 12) {
+-                            PlayerHead(url: accounts.selected?.skinURL, size: 40)
++                            PlayerHead(url: accounts.offlineName == nil ? accounts.selected?.skinURL : nil, size: 40)
+                             VStack(alignment: .leading, spacing: 2) {
+-                                Text(accounts.selected?.name ?? "Sign In").font(.headline)
+-                                Text(accounts.selected == nil ? "Microsoft account, to play online"
++                                Text(accounts.offlineName ?? accounts.selected?.name ?? "Sign In").font(.headline)
++                                Text(accounts.offlineName != nil ? "Offline name"
++                                     : accounts.selected == nil ? "Microsoft account, to play online"
+                                      : accounts.accounts.count > 1 ? "\(accounts.accounts.count) accounts" : "Microsoft account")
